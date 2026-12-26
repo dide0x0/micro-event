@@ -16,8 +16,8 @@ Minimal Event Bus 在裸机 MCU 的主循环中处理异步事件。中断服务
 | 模块 | 职责 |
 | --- | --- |
 | [事件类型](../core/event.h) | 定义 `eventType_t`、`event_t` 和构造函数 `event_make()`。事件包含类型和一个 `void *priv` 载荷指针。 |
-| [框架入口](../core/framework.h) / [主循环](../core/framework.c) | 提供初始化、队尾发布、队头发布，以及动态表的注册和删除接口。`Framework_Step()` 每次处理一个事件或检查一个 Idle 槽，`Framework_loop()` 循环调用 `Framework_Step()`。 |
-| [队列管理](../core/queue.c) | 持有全局事件队列，对尾插、前插、出队加临界区保护并处理保留类型。管理动态 Idle 表的增删与轮询，静态模式下读取应用定义的 Idle 表。 |
+| [框架入口](../core/framework.h) / [主循环](../core/framework.c) | 提供初始化、队尾发布、队头发布、动态表的注册和删除接口，以及只在事件队列为空时休眠的 `Framework_sleep()`。`Framework_Step()` 每次处理一个事件或检查一个 Idle 槽，`Framework_loop()` 循环调用 `Framework_Step()`。 |
+| [队列管理](../core/queue.c) | 持有全局事件队列，对尾插、前插、出队加临界区保护，处理保留类型，并提供队列判空。管理动态 Idle 表的增删与轮询，静态模式下读取应用定义的 Idle 表。 |
 | [环形缓冲区](../include/queue_ringbuf.c) | 直接使用编译期容量 `MAX_EVENTS`。尾插推进 `tail`，出队推进 `head`，前插先将 `head` 回退一格再写入。三种操作均用 `MAX_EVENTS - 1` 作回绕掩码。队满时拒绝两种插入并保留原有顺序。 |
 | [订阅管理](../core/subscriber.c) | 动态模式下追加订阅，按组 ID 删除时原地压缩并保留注册顺序。静态模式下提供应用定义的订阅表和编译期槽数。 |
 | [分发器](../core/dispatcher.c) | 按所选模式遍历订阅表，匹配事件类型并调用非空回调。分发和业务回调均在队列临界区之外运行。 |
@@ -50,7 +50,7 @@ Minimal Event Bus 在裸机 MCU 的主循环中处理异步事件。中断服务
 | `MAX_IDLE_EVENTS` | 8 | 常驻 Idle 回调槽数 |
 
 - **队列容量取 1～128 之间的 2 的幂。** 队列在事件槽之外仅保留 `head`、`tail` 和 `count` 三个 `uint8_t` 字段。去掉 `size` 后，ATtiny13A 的队列节省 1 B，其他平台的实际节省量受对齐影响。订阅表和 Idle 表的容量各取 1～255。
-- **事件编号约定为 0～254，255 保留。** 发布和订阅使用已分配的业务类型，为新类型选择未占用且避开框架状态值的编号。
+- **事件编号范围。** 0～8 为框架状态和错误码（见 `core/event.h` 中的 `eventType_t`），9～10 为预定义示例事件（`NORMAL_EVT_0` 和 `NORMAL_EVT_1`），11～254 可供用户自定义事件使用，255 按约定保留。`RINGBUF_EMPTY`（5）是队空标记，发布它会返回 `EVENT_ERR`。业务类型应避开框架状态值。
 - **检查返回对象的 `event_type`。** 两种发布方式入队成功均返回 `EVT_OK`，队满返回 `RINGBUF_FULL`。`RINGBUF_EMPTY` 专供出队表示队空，传给 `Event_publish()` 或 `Event_pushfront()` 会返回 `EVENT_ERR`。动态订阅表或 Idle 表注册满时，分别返回 `SUBSCRIBER_POOL_FULL` 或 `IDLE_QUEUE_FULL`。调用方当场处理失败，队列故障的报告无需再次入队。
 
 ### 静态订阅表与 Idle 表
@@ -59,7 +59,7 @@ Minimal Event Bus 在裸机 MCU 的主循环中处理异步事件。中断服务
 每张启用的表由应用在一个 C 源文件中定义一次，使用表中所列的限定符和外部链接。多文件构建
 包含 `framework.h`，单头文件构建包含目标平台对应的头文件。
 
-静态表的限定符展开为 `PLATFORM_CONST`。AVR GCC 同时定义 `__AVR__` 和 `__FLASH__` 时，默认使用 `const __flash`，其他情况下默认使用 `const`。动态表的只读访问使用普通 `const`。应用中的表定义应与下方声明一致。
+静态表的限定符展开为 `PLATFORM_CONST`。AVR GCC 同时定义 `__AVR__` 和 `__FLASH` 时，默认使用 `const __flash`，其他情况下默认使用 `const`。动态表的只读访问使用普通 `const`。应用中的表定义应与下方声明一致。
 
 | 选项 | 应用定义 | 静态模式下不可用的接口 |
 | --- | --- | --- |
@@ -97,8 +97,8 @@ v0.2.0 移除了 `subscriber_t.last_payload`。此前通过订阅句柄轮询载
 
 - 每次启动调用一次 `Framework_init()`。动态订阅与 Idle Hook 的增删由同一个主循环执行，例如在两次 `Framework_Step()` 之间调用。ISR 可以抢占主循环，并通过 `Event_publish()` 或 `Event_pushfront()` 入队。订阅与 Idle 表的增删留在分发之外执行。分发器读取一次槽数，并只用 `i < count` 的索引访问订阅表。STM32F1 保存 `PRIMASK`，AVR 保存 `SREG`。各层临界区退出时恢复本层保存的状态。
 - 订阅回调和 Idle Hook 返回后，主循环才能处理下一个事件。耗时工作会延后后续分发，ISR 发布者仍可能继续填充队列。
-- 应用可以在 Idle Hook 中休眠。若 ISR 在主循环判空后、Idle Hook 休眠前将事件入队，事件会留在队列中，可能推迟到下次唤醒才处理。STM32F1 Port 启用 `SYS_1MS_WAKEUP` 时，`Framework_init()` 会配置 SysTick，应用需要提供 `SysTick_Handler()`。应用接管 SysTick 时可在 `config.h` 关闭该选项。
-- AVR 的休眠和唤醒由应用负责，保持 `SYS_1MS_WAKEUP` 未定义。[ATtiny13A 示例](../test/benchmark/ATtiny13a-memory/main.c) 使用 Timer0 比较匹配 A 中断发布事件。
+- 需要在 Idle Hook 中休眠时调用 `Framework_sleep()`。它在关中断时检查事件队列，避免判空与进入 Port 休眠之间发布事件，且只有队列为空时才进入 Port 的休眠。判空之后到来的中断会唤醒 CPU，并在恢复中断后进入处理函数，新事件不会留在队列里等待。STM32F1 Port 启用 `SYS_1MS_WAKEUP` 时，`Framework_init()` 会配置 SysTick，应用需要提供 `SysTick_Handler()`。应用接管 SysTick 时可在 `config.h` 关闭该选项。
+- AVR 的休眠模式和唤醒源由应用配置。AVR 上保持 `SYS_1MS_WAKEUP` 未定义，开启后会在编译时报错。`Port_Sleep()` 使用 `set_sleep_mode()` 选定的休眠模式，并按 AVR-LibC 的安全序列在休眠前开启中断、唤醒后再次关闭中断。[ATtiny13A 示例](../test/benchmark/ATtiny13a-memory/main.c) 使用 Timer0 比较匹配 A 中断发布事件。
 
 ## STM32F103ZE 响应延迟
 
@@ -131,19 +131,19 @@ AVR GCC 7.3.0 编译的完整示例占 **556 B Flash** 和 **16 B 常驻 SRAM**�
 ## 未实现项与设计范围
 
 - **热重初始化。** `Framework_init()` 用于启动阶段，每次启动调用一次。
-- **平台移植与板级休眠。** 仓库为 STM32F1（Cortex-M3）和经典 AVR 提供临界区实现。Cortex-M0 等其他目标需要对应的 Port；开发板的唤醒源、休眠指令及功耗配置由应用提供。
+- **平台移植与板级休眠。** 仓库为 STM32F1（Cortex-M3）和经典 AVR 提供临界区实现与 `Port_Sleep()`。Cortex-M0 等其他目标需要对应的 Port；开发板的唤醒源和功耗配置由应用提供，AVR 的休眠模式与唤醒源也由应用配置。
 - **调度与定时。** 按项目设计，框架采用协作式主循环，共享调用栈，使用静态存储。抢占式任务调度、独立任务栈、动态内存分配和软件定时器均在框架职责之外。
 
 ## 补充
 
-- **启动顺序与注册。** 调用一次 `Framework_init()`，完成所需的动态注册并检查返回值，再启用会发布事件的中断源。动态表的后续增删由主循环在单步调用之间执行。重复注册会占用多个槽，同一个回调可能执行多次。 [框架初始化](../core/framework.c#L10) · [订阅注册](../core/framework.c#L39)
+- **启动顺序与注册。** 调用一次 `Framework_init()`，完成所需的动态注册并检查返回值，再启用会发布事件的中断源。动态表的后续增删由主循环在单步调用之间执行。重复注册会占用多个槽，同一个回调可能执行多次。 [框架初始化](../core/framework.c#L8) · [订阅注册](../core/framework.c#L44)
 
-- **发布与消费。** 应用、回调和普通可屏蔽 ISR 可以通过 `Event_publish()` 或 `Event_pushfront()` 入队。由同一执行上下文运行 `Framework_loop()` 或调用 `Framework_Step()`。应用和 ISR 应避免直接调用 `Queue_pop()`、`dispatcher()` 或全局队列底层的 `ringbuf_*()`，以免取走待分发事件、递归分发或绕过临界区。在 Cortex-M3 上，NMI 与 HardFault 不在 `PRIMASK` 的保护范围内。临界区进入与退出应成对使用，并恢复各次调用自己的保存值。 [队列访问](../core/queue.c#L26) · [单步处理](../core/framework.c#L25) · [临界区](../port/cortex_m3/porting.h#L4)
+- **发布与消费。** 应用、回调和普通可屏蔽 ISR 可以通过 `Event_publish()` 或 `Event_pushfront()` 入队。由同一执行上下文运行 `Framework_loop()` 或调用 `Framework_Step()`。应用和 ISR 应避免直接调用 `Queue_pop()`、`dispatcher()` 或全局队列底层的 `ringbuf_*()`，以免取走待分发事件、递归分发或绕过临界区。在 Cortex-M3 上，NMI 与 HardFault 不在 `PRIMASK` 的保护范围内。临界区进入与退出应成对使用，并恢复各次调用自己的保存值。 [队列访问](../core/queue.c#L30) · [单步处理](../core/framework.c#L23) · [临界区](../port/cortex_m3/porting.h#L4)
 
-- **返回值与过载。** `EVT_OK` 表示事件已入队。无匹配订阅者时，事件正常消费后结束。`RINGBUF_FULL` 表示拒绝新事件，保留已有队列内容及顺序。发布方负责决定丢弃、记录或稍后重试。ISR 和主循环回调里都应避免循环重试等空位，因为释放空位依赖主循环继续出队。 [发布接口](../core/framework.h#L11) · [队满处理](../include/queue_ringbuf.c#L21)
+- **返回值与过载。** `EVT_OK` 表示事件已入队。无匹配订阅者时，事件正常消费后结束。`RINGBUF_FULL` 表示拒绝新事件，保留已有队列内容及顺序。发布方负责决定丢弃、记录或稍后重试。ISR 和主循环回调里都应避免循环重试等空位，因为释放空位依赖主循环继续出队。 [发布接口](../core/framework.h#L13) · [队满处理](../include/queue_ringbuf.c#L21)
 
 - **事件载荷与上下文。** 为每个业务类型约定载荷类型、对齐和是否允许 `NULL`。入队复制 `event_t`，载荷指针引用发布方的缓冲区，发布方要保证缓冲区在所有读取完成前有效，并协调 ISR 或 DMA 的复用时机。回调里的 evt 地址只在本次调用期间有效。注册 context 指向的对象应覆盖其使用期间。同一事件的多个订阅者共享载荷，默认按只读使用，确需修改时要事先约定读写顺序。 [事件结构](../core/event.h#L23) · [队列复制](../include/queue_ringbuf.c#L26) · [分发实现](../core/dispatcher.c#L7)
 
 - **空回调。** `handler == NULL` 的订阅仍占用一个槽，分发时跳过该槽。应用若跨 ISR 共享自己保存的载荷状态，应负责同步访问。 [订阅注册](../core/subscriber.c#L38) · [分发实现](../core/dispatcher.c#L9)
 
-- **回调时长与休眠。** 订阅回调和 Idle Hook 都应尽快返回，尤其不能等待由同一个主循环将来分发的事件。队列持续非空时，Idle Hook 可能一直得不到执行，周期任务应由独立时基驱动。ISR 若在判空后、`WFI` 前完成入队，事件会留在队列里等待下一次有效唤醒。依赖 SysTick 兜底时，要在实际板卡和目标休眠模式下验证它确实能唤醒。 [框架初始化](../core/framework.c#L10) · [并发和低功耗](#并发和低功耗)
+- **回调时长与休眠。** 订阅回调和 Idle Hook 都应尽快返回，尤其不能等待由同一个主循环将来分发的事件。队列持续非空时，Idle Hook 可能一直得不到执行，周期任务应由独立时基驱动。需要在 Idle Hook 中休眠时应调用 `Framework_sleep()`，避免判空后发布的事件被漏掉；若 Idle Hook 直接执行休眠指令，判空后、休眠前发布的事件仍可能留在队列里等待下一次有效唤醒。依赖 SysTick 兜底时，要在实际板卡和目标休眠模式下验证它确实能唤醒。 [框架初始化](../core/framework.c#L8) · [并发和低功耗](#并发和低功耗)
