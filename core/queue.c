@@ -23,6 +23,10 @@ void Queue_init(void){
 #endif
 }
 
+uint8_t Queue_is_empty(void){
+    return evt_buf.count == 0;
+}
+
 event_t Queue_push(event_t evt){
     if (evt.event_type == RINGBUF_EMPTY) {
         return event_make(EVENT_ERR, NULL);
