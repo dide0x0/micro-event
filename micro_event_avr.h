@@ -109,6 +109,7 @@ extern PLATFORM_CONST_IDLE IDLE_fn IDLE_queue_const[MAX_IDLE_EVENTS];
 void Framework_init(void);
 void Framework_loop(void);
 void Framework_Step(void);
+void Framework_sleep(void);
 event_t Event_publish(eventType_t type,void* priv);
 event_t Event_pushfront(eventType_t type,void* priv);
 
@@ -173,6 +174,7 @@ static inline void dispatcher(event_t* evt);
 #include <stdint.h>
 #include <avr/interrupt.h>
 #include <avr/io.h>
+#include <avr/sleep.h>
 static inline uint8_t  Port_enter_critical(void){
     uint8_t saved_sreg = SREG;
     cli();
@@ -185,13 +187,15 @@ static inline void Port_exit_critical(uint8_t saved){
     __asm__ __volatile__ ("" ::: "memory", "cc");
 }
 static inline void Port_Sleep(void){
-
+    sleep_enable();
+    sei();
+    sleep_cpu();
+    cli();
+    sleep_disable();
 }
 
 #ifdef SYS_1MS_WAKEUP
-static inline void Port_1ms_wakeup_config(void){
-    void(0);
-}
+#error "SYS_1MS_WAKEUP is not supported on AVR; configure a timer in the application"
 #endif
 
 #endif
@@ -356,14 +360,17 @@ static inline uint8_t Subscriber_get_count(void){
 #endif
 }
 static inline PLATFORM_CONST_SUB subscriber_t *Subscriber_get_from_start(uint8_t index){
-    //if(index >= subscriber_pool_idx){
-    //    return NULL;
-    //}
 #ifndef USE_CONST_SUB_POOL
+    if(index >= subscriber_pool_idx){
+        return NULL;
+    }
     return &subscriber_pool[index];
 #endif
 
 #ifdef USE_CONST_SUB_POOL
+    if(index >= MAX_SUBSCRIBERS){
+        return NULL;
+    }
     return &subscriber_pool_const[index];
 #endif
 }
@@ -388,6 +395,10 @@ static inline void Queue_init(void){
         IDLE_queue[i] = NULL;
     }
 #endif
+}
+
+static inline uint8_t Queue_is_empty(void){
+    return evt_buf.count == 0;
 }
 
 static inline event_t Queue_push(event_t evt){
@@ -482,7 +493,7 @@ static inline void dispatcher(event_t* evt){
     uint8_t count = Subscriber_get_count();
     for(uint8_t i=0;i<count ;++i){
         PLATFORM_CONST_SUB subscriber_t *sub = Subscriber_get_from_start(i);
-        if(evt->event_type == sub->subscribe_evt){
+        if(sub != NULL && evt->event_type == sub->subscribe_evt){
             if(sub->handler != NULL) {
                 sub->handler(evt, sub->priv);
             }
@@ -516,6 +527,13 @@ void Framework_Step(void){
         IDLE_fn cb = Queue_idle_get();
         if(cb!=NULL) cb();
     }
+}
+void Framework_sleep(void){
+    uint32_t saved = Port_enter_critical();
+    if (Queue_is_empty()) {
+        Port_Sleep();
+    }
+    Port_exit_critical(saved);
 }
 event_t Event_publish(eventType_t type,void* priv){
     event_t evt = event_make(type,priv);

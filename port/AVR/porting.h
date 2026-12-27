@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <avr/interrupt.h>
 #include <avr/io.h>
+#include <avr/sleep.h>
 static inline uint8_t  Port_enter_critical(void){
     uint8_t saved_sreg = SREG;
     cli();
@@ -15,13 +16,15 @@ static inline void Port_exit_critical(uint8_t saved){
     __asm__ __volatile__ ("" ::: "memory", "cc");
 }
 static inline void Port_Sleep(void){
-
+    sleep_enable();
+    sei();
+    sleep_cpu();
+    cli();
+    sleep_disable();
 }
 
 #ifdef SYS_1MS_WAKEUP
-void Port_1ms_wakeup_config(void){
-    void(0);
-}
+#error "SYS_1MS_WAKEUP is not supported on AVR; configure a timer in the application"
 #endif
 
 #endif

@@ -1,9 +1,9 @@
-#include <stdint.h>
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
 #include <setjmp.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +32,8 @@ extern char **environ;
 enum { test_skipped = 77 };
 
 static unsigned int idle_calls;
+/* Incremented by the host Port_Sleep() stub generated in CMakeLists.txt. */
+unsigned int host_sleep_calls;
 #ifdef SYS_1MS_WAKEUP
 static unsigned int wakeup_config_calls;
 
@@ -366,9 +368,61 @@ static int test_framework_loop(void)
     return EXIT_SUCCESS;
 }
 
-static int test_pushfront(void){
-    for(uint8_t i=0;i<MAX_EVENTS;i++)
-        CHECK(Event_pushfront(NORMAL_EVT_0,&i).event_type==EVT_OK);
+static int front_samples[MAX_EVENTS];
+
+static void record_front_event(const event_t *evt, void *context)
+{
+    size_t *received = context;
+
+    CHECK(evt->event_type == NORMAL_EVT_0);
+    CHECK(evt->priv == &front_samples[MAX_EVENTS - 1U - *received]);
+    ++*received;
+}
+
+static int test_pushfront(void)
+{
+    size_t received = 0;
+
+    CHECK(Subscriber_publish(NORMAL_EVT_0, record_front_event, &received, 1).event_type == EVT_OK);
+    for (size_t i = 0; i < MAX_EVENTS; ++i) {
+        front_samples[i] = (int)i;
+        CHECK(Event_pushfront(NORMAL_EVT_0, &front_samples[i]).event_type == EVT_OK);
+    }
+    CHECK(Event_pushfront(NORMAL_EVT_0, &front_samples[0]).event_type == RINGBUF_FULL);
+
+    for (size_t i = 0; i < MAX_EVENTS; ++i) {
+        Framework_Step();
+        CHECK(received == i + 1U);
+    }
+    Framework_Step();
+    CHECK(received == MAX_EVENTS);
+    return EXIT_SUCCESS;
+}
+
+static int test_framework_sleep(void)
+{
+    unsigned int calls = 0;
+    unsigned int sleeps_before = host_sleep_calls;
+
+    CHECK(Subscriber_publish(NORMAL_EVT_0, count_event, &calls, 1).event_type == EVT_OK);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+
+    /* A non-empty queue must prevent sleep and keep the event pending. */
+    Framework_sleep();
+    CHECK(host_sleep_calls == sleeps_before);
+    Framework_Step();
+    CHECK(calls == 1);
+
+    /* An empty queue must enter sleep once. */
+    Framework_sleep();
+    CHECK(host_sleep_calls == sleeps_before + 1U);
+    CHECK(calls == 1);
+
+    /* Events published after waking must still be dispatched. */
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(calls == 2);
+    CHECK(host_sleep_calls == sleeps_before + 1U);
     return EXIT_SUCCESS;
 }
 
@@ -376,7 +430,7 @@ static int test_pushfront(void){
 static int run_case_process(const char *program, const char *name)
 {
 #ifdef _WIN32
-    const char *const arguments[] = { "test_v0.2.2", name, NULL };
+    const char *const arguments[] = { "test_v0.3.0", name, NULL };
     intptr_t status = _spawnvp(_P_WAIT, program, arguments);
     if (status == -1) {
         perror("Could not start test process");
@@ -384,7 +438,7 @@ static int run_case_process(const char *program, const char *name)
     }
     return (int)status;
 #else
-    char *const arguments[] = { "test_v0.2.2", (char *)name, NULL };
+    char *const arguments[] = { "test_v0.3.0", (char *)name, NULL };
     pid_t child;
     int error = posix_spawnp(&child, program, NULL, NULL, arguments, environ);
     if (error != 0) {
@@ -421,6 +475,7 @@ int main(int argc, char **argv)
         { "idle_queue", test_idle_queue },
         { "idle_delete", test_idle_delete },
         { "framework_loop", test_framework_loop },
+        { "framework_sleep", test_framework_sleep },
         {"test_pushfront",test_pushfront}
     };
     const size_t case_count = sizeof(cases) / sizeof(cases[0]);

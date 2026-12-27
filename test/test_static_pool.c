@@ -23,6 +23,8 @@ static unsigned int idle_count;
 static int context_a, context_b, context_c;
 static int tail_payload, front_payload;
 static unsigned int wakeup_config_calls;
+/* Incremented by the host Port_Sleep() stub generated in CMakeLists.txt. */
+unsigned int host_sleep_calls;
 
 void Port_1ms_wakeup_config(void)
 {
@@ -63,6 +65,9 @@ int main(void)
     CHECK(Event_publish(NORMAL_EVT_0, &tail_payload).event_type == EVT_OK);
     CHECK(Event_pushfront(NORMAL_EVT_1, &front_payload).event_type == EVT_OK);
 
+    Framework_sleep();
+    CHECK(host_sleep_calls == 0);
+
     Framework_Step();
     CHECK(delivery_count == 1 && idle_count == 0);
     check_delivery(0, NORMAL_EVT_1, &front_payload, &context_b);
@@ -72,6 +77,9 @@ int main(void)
     check_delivery(1, NORMAL_EVT_0, &tail_payload, &context_a);
     check_delivery(2, NORMAL_EVT_0, &tail_payload, &context_c);
     puts("PASS static dispatch and pushfront");
+
+    Framework_sleep();
+    CHECK(host_sleep_calls == 1);
 
     for (unsigned int i = 0; i < 2U * MAX_IDLE_EVENTS + 1U; ++i) {
         Framework_Step();
