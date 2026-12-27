@@ -426,6 +426,124 @@ static int test_framework_sleep(void)
     return EXIT_SUCCESS;
 }
 
+static unsigned int dd_a_calls, dd_b_calls, dd_c_calls;
+static unsigned int dd_self_calls, dd_early_calls, dd_late_calls, dd_255_calls;
+static uint8_t dd_first, dd_second, dd_self_removed, dd_early_removed;
+
+static void dd_remove_later(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_a_calls;
+    if (dd_a_calls == 1) {
+        dd_first = Subscriber_logout(2);
+        dd_second = Subscriber_logout(2);
+    }
+}
+
+static void dd_should_not_run(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_b_calls;
+}
+
+static void dd_count_c(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_c_calls;
+}
+
+static void dd_remove_self(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_self_calls;
+    dd_self_removed = Subscriber_logout(4);
+}
+
+static void dd_early(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_early_calls;
+}
+
+static void dd_remove_early(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_late_calls;
+    dd_early_removed = Subscriber_logout(5);
+}
+
+static void dd_count_255(const event_t *evt, void *context)
+{
+    (void)evt;
+    (void)context;
+    ++dd_255_calls;
+}
+
+static int test_logout_during_dispatch(void)
+{
+    if (MAX_SUBSCRIBERS < 6) {
+        puts("Requires at least six subscription slots.");
+        return test_skipped;
+    }
+
+    /* A removes B (a later slot) twice; B must not run, C must run. */
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_remove_later, NULL, 1).event_type == EVT_OK);
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_should_not_run, NULL, 2).event_type == EVT_OK);
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_count_c, NULL, 3).event_type == EVT_OK);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_a_calls == 1 && dd_b_calls == 0 && dd_c_calls == 1);
+    CHECK(dd_first == 1 && dd_second == 0);
+    CHECK(Subscriber_get_count() == 2);
+
+    /* The table is compacted: the next dispatch runs A and C only. */
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_a_calls == 2 && dd_b_calls == 0 && dd_c_calls == 2);
+    CHECK(Subscriber_get_count() == 2);
+
+    /* Self removal: the callback completes, the slot is gone after dispatch. */
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_remove_self, NULL, 4).event_type == EVT_OK);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_self_calls == 1 && dd_self_removed == 1);
+    CHECK(Subscriber_get_count() == 2);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_self_calls == 1 && dd_a_calls == 4 && dd_c_calls == 4);
+
+    /* A later callback removes an earlier subscriber: it already ran once. */
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_early, NULL, 5).event_type == EVT_OK);
+    CHECK(Subscriber_publish(NORMAL_EVT_0, dd_remove_early, NULL, 6).event_type == EVT_OK);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_early_calls == 1 && dd_late_calls == 1 && dd_early_removed == 1);
+    CHECK(Subscriber_get_count() == 3);
+    CHECK(Event_publish(NORMAL_EVT_0, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_early_calls == 1 && dd_late_calls == 2);
+
+    /* Subscriber id 255 is still a normal id. */
+    CHECK(Subscriber_publish(NORMAL_EVT_1, dd_count_255, NULL, 255).event_type == EVT_OK);
+    CHECK(Event_publish(NORMAL_EVT_1, NULL).event_type == EVT_OK);
+    Framework_Step();
+    CHECK(dd_255_calls == 1);
+    CHECK(Subscriber_logout(255) == 1);
+    CHECK(Subscriber_logout(255) == 0);
+
+    /* Event type 255 is reserved and never enters the queue. */
+    CHECK(Event_publish((eventType_t)EVENT_RESERVED_ID, NULL).event_type == EVENT_ERR);
+    CHECK(Event_pushfront((eventType_t)EVENT_RESERVED_ID, NULL).event_type == EVENT_ERR);
+    CHECK(Queue_pop().event_type == RINGBUF_EMPTY);
+    return EXIT_SUCCESS;
+}
+
 /* Use a fresh process so each case calls Framework_init() once. */
 static int run_case_process(const char *program, const char *name)
 {
@@ -471,6 +589,7 @@ int main(int argc, char **argv)
         { "multiple_subscribers", test_multiple_subscribers },
         { "subscriber_pool_full", test_subscriber_pool_full },
         { "subscriber_logout", test_subscriber_logout },
+        { "logout_during_dispatch", test_logout_during_dispatch },
         { "republish", test_republish },
         { "idle_queue", test_idle_queue },
         { "idle_delete", test_idle_delete },

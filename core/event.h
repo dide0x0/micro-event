@@ -20,6 +20,9 @@ typedef enum events{
     NORMAL_EVT_1
 }eventType_t;
 
+/* Not an event type: marks a subscriber slot that is pending removal. */
+#define EVENT_RESERVED_ID 255
+
 typedef struct event{
     void* priv;
     eventType_t event_type;

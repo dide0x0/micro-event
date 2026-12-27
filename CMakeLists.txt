@@ -77,6 +77,7 @@ foreach(test_case IN ITEMS
     multiple_subscribers
     subscriber_pool_full
     subscriber_logout
+    logout_during_dispatch
     republish
     idle_queue
     idle_delete

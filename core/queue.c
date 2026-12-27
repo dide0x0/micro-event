@@ -28,7 +28,7 @@ uint8_t Queue_is_empty(void){
 }
 
 event_t Queue_push(event_t evt){
-    if (evt.event_type == RINGBUF_EMPTY) {
+    if (evt.event_type == RINGBUF_EMPTY || evt.event_type == (eventType_t)EVENT_RESERVED_ID) {
         return event_make(EVENT_ERR, NULL);
     }
     uint32_t saved = Port_enter_critical();
@@ -103,7 +103,7 @@ uint8_t Queue_idle_del(IDLE_fn fn){
 }
 #endif
 event_t Queue_pushfront(event_t evt){
-    if (evt.event_type == RINGBUF_EMPTY){
+    if (evt.event_type == RINGBUF_EMPTY || evt.event_type == (eventType_t)EVENT_RESERVED_ID){
         return event_make(EVENT_ERR, NULL);
     }
     uint32_t saved = Port_enter_critical();
