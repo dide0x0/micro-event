@@ -97,7 +97,9 @@ v0.2.0 移除了 `subscriber_t.last_payload`。此前通过订阅句柄轮询载
 
 - 每次启动调用一次 `Framework_init()`。动态订阅与 Idle Hook 的增删由同一个主循环执行，例如在两次 `Framework_Step()` 之间调用。ISR 可以抢占主循环，并通过 `Event_publish()` 或 `Event_pushfront()` 入队。订阅与 Idle 表的增删留在分发之外执行。分发器读取一次槽数，并只用 `i < count` 的索引访问订阅表。STM32F1 保存 `PRIMASK`，AVR 保存 `SREG`。各层临界区退出时恢复本层保存的状态。
 - 订阅回调和 Idle Hook 返回后，主循环才能处理下一个事件。耗时工作会延后后续分发，ISR 发布者仍可能继续填充队列。
-- 需要在 Idle Hook 中休眠时调用 `Framework_sleep()`。它在关中断时检查事件队列，避免判空与进入 Port 休眠之间发布事件，且只有队列为空时才进入 Port 的休眠。判空之后到来的中断会唤醒 CPU，并在恢复中断后进入处理函数，新事件不会留在队列里等待。STM32F1 Port 启用 `SYS_1MS_WAKEUP` 时，`Framework_init()` 会配置 SysTick，应用需要提供 `SysTick_Handler()`。应用接管 SysTick 时可在 `config.h` 关闭该选项。
+- **仅在主循环上下文中且中断已使能时休眠。** 可在 Idle Hook 中或两次 `Framework_Step()` 调用之间调用 `Framework_sleep()`。禁止在 ISR 或临界区内调用。AVR 的 `Port_Sleep()` 会在休眠前显式开启中断，若在外层临界区内调用，会破坏该临界区的保护。
+- **唤醒源。** `Framework_sleep()` 关闭中断后重新检查事件队列。若已有事件入队，函数直接返回，只有队列为空时才调用 `Port_Sleep()`。要避免判空与进入休眠之间丢失唤醒，应用须确保每个预期的唤醒中断源都能在所选休眠模式下唤醒 CPU。
+- STM32F1 Port 启用 `SYS_1MS_WAKEUP` 时，`Framework_init()` 会配置 SysTick，应用需要提供 `SysTick_Handler()`。应用接管 SysTick 时可在 `config.h` 关闭该选项。
 - AVR 的休眠模式和唤醒源由应用配置。AVR 上保持 `SYS_1MS_WAKEUP` 未定义，开启后会在编译时报错。`Port_Sleep()` 使用 `set_sleep_mode()` 选定的休眠模式，并按 AVR-LibC 的安全序列在休眠前开启中断、唤醒后再次关闭中断。[ATtiny13A 示例](../test/benchmark/ATtiny13a-memory/main.c) 使用 Timer0 比较匹配 A 中断发布事件。
 
 ## STM32F103ZE 响应延迟

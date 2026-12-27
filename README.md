@@ -5,6 +5,10 @@
 I posted this shit on github.  
 That line came to me after watching face-hh’s YouTube livestream and getting a reply from him on the absolutely unhinged issue I’d opened.
 
+## v0.4.1 · Sleep and wakeup
+
+If your idle hook calls `__WFI()` or `sleep_cpu()` directly, switch to [`Framework_sleep()`](#sleeping-in-an-idle-hook). It rechecks the queue before sleeping to prevent lost wakeups. [PR #3](https://github.com/qiyun-11/micro-event/pull/3) also adds AVR sleep support, subscriber bounds checks, and CI for host tests and both generated headers.
+
 ## v0.4.0 · Classic AVR and STM32F1
 
 The [ATtiny13A example](test/benchmark/ATtiny13a-memory/main.c) fits in **556 B of Flash and 16 B of static SRAM** with four event slots, four subscribers and two Idle hooks. The estimated peak stack is 22 B, including a Timer0 interrupt during a callback. That leaves 26 B of SRAM in this build. [Memory breakdown, MAP and build commands](test/benchmark/ATtiny13a-memory/memory-usage.md)
@@ -126,7 +130,13 @@ A minimal bare-metal event framework for resource-constrained MCUs. It adds asyn
 
 The framework uses a global ring buffer as its event queue. The dispatcher takes events from the queue, finds matching subscribers in the subscriber table, and runs their callbacks.
 
-When the event queue is empty, the main loop checks one idle slot per step. It follows registration order for a dynamic table and array order for a static table. Idle hooks can handle lightweight background work or put the CPU to sleep. An idle hook that sleeps should call `Framework_sleep()` instead of executing the sleep instruction directly; it checks the queue with interrupts disabled so an event published right after the empty check is not missed.
+When the event queue is empty, the main loop checks one idle slot per step. It follows registration order for a dynamic table and array order for a static table. Idle hooks can handle lightweight background work or put the CPU to sleep.
+
+### Sleeping in an idle hook
+
+Call `Framework_sleep()` from an idle hook or between calls to `Framework_Step()` in the main loop. **Interrupts must be enabled on entry.** Never call it from an ISR or inside a critical section. The AVR port enables interrupts just before sleeping.
+
+The framework disables interrupts and checks the queue again. If an ISR queued an event before this check, the function returns immediately. Otherwise, it calls `Port_Sleep()`. Make sure every interrupt you rely on for wakeup can wake the CPU in the selected sleep mode.
 
 ## API stability
 
@@ -138,7 +148,7 @@ The public API may change before v1.0.0. Internal APIs may change in any release
 - **No preemption.** All handlers share the main loop’s call stack.
 - **No mandatory hardware resources.** The framework requires no dedicated hardware timer or other peripheral.
 - **No software timers.** Timing is handled by the application.
-- **Interrupt-driven wakeup.** Hardware interrupts wake the CPU from sleep. SysTick can serve as an optional periodic wakeup source.
+- **Interrupt-driven wakeup.** Hardware interrupts wake the CPU from sleep. On STM32F1, SysTick can serve as an optional periodic wakeup source.
 - **Minimalism.** Keep the architecture simple and add complexity only when there’s a demonstrated performance need.
 
 **Design philosophy**
@@ -155,6 +165,10 @@ Just for fun.
 
 I posted this shit on github.
 这句话并不是空穴来风，而是刚刚在油管看了face-hh老哥的直播，再加上他刚刚回了我极其抽象的issue有感而发
+
+### v0.4.1 · 休眠与唤醒
+
+如果你的 Idle 回调直接调用了 `__WFI()` 或 `sleep_cpu()`，请改用 [`Framework_sleep()`](#在-idle-回调中休眠)。它会在休眠前再次检查队列，避免丢失唤醒。[PR #3](https://github.com/qiyun-11/micro-event/pull/3) 还增加了 AVR 休眠支持、订阅表访问边界检查，以及自动运行主机测试和检查两个单头文件一致性的 CI 工作流。
 
 ### v0.4.0 · 经典 AVR 与 STM32F1
 
@@ -273,7 +287,13 @@ IDLE_POOL：存放长期注册的空闲回调，独立于事件系统。
 
 - Dispatcher 从队列中取出 Event，通过 Subscriber Table 查找对应的订阅者，并执行其回调函数。
 
-- 框架用独立的 `IDLE_POOL` 存放常驻空闲回调。事件队列为空时，每次单步检查一个 Idle 槽。动态表按注册顺序轮询，静态表按数组顺序轮询，回调可用于后台处理或休眠。需要在空闲回调中休眠时调用 `Framework_sleep()`，不要在回调里直接执行休眠指令：它会在关中断时检查队列，避免判空后刚发布的事件被漏掉。
+- 框架用独立的 `IDLE_POOL` 存放常驻空闲回调。事件队列为空时，每次单步检查一个 Idle 槽。动态表按注册顺序轮询，静态表按数组顺序轮询，回调可用于后台处理或休眠。
+
+#### 在 Idle 回调中休眠
+
+在主循环的 Idle 回调中或两次 `Framework_Step()` 调用之间调用 `Framework_sleep()`。**调用前必须已开启中断。** 禁止在 ISR 或临界区内调用。AVR 移植层会在休眠前主动开启中断。
+
+框架关闭中断后再次检查队列。若 ISR 已在此之前将事件入队，函数立即返回。只有队列为空时才调用 `Port_Sleep()`。请确保所依赖的每个唤醒中断源都能在选定的休眠模式下唤醒 CPU。
 
 ### API 稳定性
 
@@ -288,7 +308,7 @@ IDLE_POOL：存放长期注册的空闲回调，独立于事件系统。
 
 - No Software Timer：框架不提供软件定时器，时间管理交给应用层。
 
-- Interrupt-driven Wakeup：CPU 休眠后的唤醒依赖硬件中断。可以选择使用 SysTick 提供周期性兜底唤醒，但不强制要求。
+- Interrupt-driven Wakeup：CPU 休眠后的唤醒依赖硬件中断。STM32F1 可选用 SysTick 提供周期性唤醒。
 
 - Minimalism：优先保持架构简单，不为未经验证的性能需求引入额外复杂度
 
