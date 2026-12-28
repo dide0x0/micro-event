@@ -5,6 +5,32 @@
 I posted this shit on github.  
 That line came to me after watching face-hh’s YouTube livestream and getting a reply from him on the absolutely unhinged issue I’d opened.
 
+## v0.4.2 · Subscriber removal during dispatch
+
+With a dynamic subscriber table, a callback can now call `Subscriber_logout(id)` to remove its own group or another group. The current callback finishes normally. The dispatcher skips removed callbacks that have yet to run, then compacts the table once, preserving registration order. Repeating the same request returns `0`.
+
+A single byte tracks three states (idle, dispatching, compaction pending). If nothing was removed, there is no second pass. **Event ID 255** marks removed slots internally. Publishing it returns `EVENT_ERR`. **Subscriber IDs** still span 0–255. Keep registration outside dispatch and never modify subscriptions from an ISR.
+
+### ATtiny13A benchmarks
+
+With four dynamic subscribers and one match, a full step cost **17 extra cycles (+8.75%)** and the firmware used **1 extra byte of static SRAM**. Static-table ISR-to-GPIO latency stayed at 93 cycles.
+
+| Mean CPU cycles | v0.4.1 | v0.4.2 | Change |
+|---|---:|---:|---:|
+| ISR to GPIO, static table (`-O3`) | 93 | 93 | 0 |
+| ISR to GPIO, dynamic table (`-O3`) | 130 | 141 | +11 |
+| `Framework_Step()`, 1 dynamic subscriber (`-O3`) | 82 | 99 | +17 |
+| `Framework_Step()`, 4 dynamic subscribers (`-Os`) | 194.24 | 211.24 | +17 |
+
+| Full-step test firmware | Flash (v0.4.1 → v0.4.2) | Static SRAM (v0.4.1 → v0.4.2) |
+|---|---:|---:|
+| 1 subscriber (`-O3`) | 580 → 790 B | 22 → 23 B |
+| 4 subscribers (`-Os`) | 574 → 702 B | 40 → 41 B |
+
+Measured on hardware at 1.2 MHz with AVR-GCC 7.3.0, LTO and short enums. Timer0 ran at the CPU clock for 50 samples per configuration. **No callback requested removal during timing.** ISR timing starts just before publishing and ends after the GPIO toggle. Full-step timing starts with an event already queued and includes dispatch cleanup. Memory figures include the test harness and exclude the stack.
+
+Thanks to [@dide0x0](https://github.com/dide0x0) for the three-state design and implementation. [Design discussion](https://github.com/qiyun-11/micro-event/issues/4) · [Measurements and assembly analysis](https://github.com/qiyun-11/micro-event/pull/5#issuecomment-8139797458)
+
 ## v0.4.1 · Sleep and wakeup
 
 If your idle hook calls `__WFI()` or `sleep_cpu()` directly, switch to [`Framework_sleep()`](#sleeping-in-an-idle-hook). It rechecks the queue before sleeping to prevent lost wakeups. [PR #3](https://github.com/qiyun-11/micro-event/pull/3) also adds AVR sleep support, subscriber bounds checks, and CI for host tests and both generated headers.
@@ -103,7 +129,7 @@ This release focuses on ISR-to-GPIO latency. On an STM32F103ZE at 72 MHz with AR
 .\build\test_static_pool.exe
 ```
 
-The executable runs all 12 regression cases. To run one case, use `.\build\test_v0.3.0.exe test_pushfront`. `test_static_pool.exe` uses its own configuration and checks static subscriber dispatch and idle polling. Keep the project `config.h` in dynamic mode when building both test targets. [Test source](test/test_v0.3.0.c) · [Static pool test](test/test_static_pool.c)
+The suite has 14 tests. `test_v0.3.0.exe` runs 13 regression cases, including `logout_during_dispatch`. To run one case, use `.\build\test_v0.3.0.exe test_pushfront`. `test_static_pool.exe` uses its own configuration and checks static subscriber dispatch and idle polling. Keep the project `config.h` in dynamic mode when building both test targets. [Test source](test/test_v0.3.0.c) · [Static pool test](test/test_static_pool.c)
 
 **Integrate the AVR single header.** Define `MICRO_EVENT_IMPLEMENTATION` in one C file before including `"micro_event_avr.h"`. Keep `config.h` separate and leave `SYS_1MS_WAKEUP` undefined (enabling it is a compile-time error on AVR). The [example](test/benchmark/ATtiny13a-memory/main.c) configures Timer0 itself.
 
@@ -165,6 +191,32 @@ Just for fun.
 
 I posted this shit on github.
 这句话并不是空穴来风，而是刚刚在油管看了face-hh老哥的直播，再加上他刚刚回了我极其抽象的issue有感而发
+
+### v0.4.2 · 支持在事件分发期间注销订阅者
+
+使用动态订阅表时，回调现在可以调用 `Subscriber_logout(id)` 注销自己所在的组或其他组。当前回调会正常执行完毕，尚未执行的已注销回调会被跳过。分发结束时，框架统一压缩一次订阅表，保留其余订阅者的注册顺序。重复注销同一组会返回 `0`。
+
+框架用一个字节记录空闲、分发中、待压缩三种状态。没有发生注销时，无需再次遍历订阅表。**事件编号 255** 用于标记待清理的槽位，发布该编号会返回 `EVENT_ERR`。**订阅者 ID** 仍可使用 0～255。注册操作仍须在分发之外进行，ISR 中禁止增删订阅者。
+
+#### ATtiny13A 实测
+
+注册 4 个动态订阅者且仅 1 个匹配时，完整单步执行时间增加 **17 个周期（+8.75%）**，固件的静态 SRAM 占用增加 **1 B**。静态表的 ISR 到 GPIO 响应延迟保持在 93 个周期。
+
+| 平均 CPU 周期数 | v0.4.1 | v0.4.2 | 增量 |
+|---|---:|---:|---:|
+| ISR 到 GPIO，静态表（`-O3`） | 93 | 93 | 0 |
+| ISR 到 GPIO，动态表（`-O3`） | 130 | 141 | +11 |
+| `Framework_Step()`，1 个动态订阅者（`-O3`） | 82 | 99 | +17 |
+| `Framework_Step()`，4 个动态订阅者（`-Os`） | 194.24 | 211.24 | +17 |
+
+| 单步测试固件 | Flash（v0.4.1 → v0.4.2） | 静态 SRAM（v0.4.1 → v0.4.2） |
+|---|---:|---:|
+| 1 个订阅者（`-O3`） | 580 → 790 B | 22 → 23 B |
+| 4 个订阅者（`-Os`） | 574 → 702 B | 40 → 41 B |
+
+台架主频设为 1.2 MHz，使用 AVR-GCC 7.3.0，开启 LTO 和短枚举。Timer0 与 CPU 同频，每种配置采集 50 个样本。**计时期间没有回调请求注销。** ISR 响应延迟从中断内发布事件前计到回调翻转 GPIO 后。完整单步测试提前将事件入队，计时包含分发结束时的清理工作。内存数据包含测试程序，不含运行时栈。
+
+感谢 [@dide0x0](https://github.com/dide0x0) 提出并实现三态方案。[设计讨论](https://github.com/qiyun-11/micro-event/issues/4) · [实测数据与反汇编分析](https://github.com/qiyun-11/micro-event/pull/5#issuecomment-8139797458)
 
 ### v0.4.1 · 休眠与唤醒
 
@@ -260,7 +312,7 @@ PLATFORM_CONST_IDLE IDLE_fn IDLE_queue_const[MAX_IDLE_EVENTS] = {on_idle};
 .\build\test_static_pool.exe
 ```
 
-程序会运行 12 项测试并汇总结果。单跑前插用例时，执行 `.\build\test_v0.3.0.exe test_pushfront`。 `test_static_pool.exe` 使用独立配置，验证静态订阅分发和 Idle 轮询。一起构建两个测试目标时，项目的 `config.h` 使用动态模式。 [测试源码](test/test_v0.3.0.c) · [静态表测试](test/test_static_pool.c)
+共 14 项测试，其中 `test_v0.3.0.exe` 运行 13 项回归测试，包含分发期间注销用例 `logout_during_dispatch`。单跑前插用例时，执行 `.\build\test_v0.3.0.exe test_pushfront`。 `test_static_pool.exe` 使用独立配置，验证静态订阅分发和 Idle 轮询。一起构建两个测试目标时，项目的 `config.h` 使用动态模式。 [测试源码](test/test_v0.3.0.c) · [静态表测试](test/test_static_pool.c)
 
 **接入 AVR 单头文件。** 在一个 C 文件里定义 `MICRO_EVENT_IMPLEMENTATION` 后包含 `"micro_event_avr.h"`。单独提供 `config.h`，保持 `SYS_1MS_WAKEUP` 未定义（在 AVR 上开启会导致编译错误）。[示例](test/benchmark/ATtiny13a-memory/main.c) 由应用自行配置 Timer0。
 
