@@ -286,7 +286,6 @@ static subscriber_t subscriber_pool[MAX_SUBSCRIBERS];
 #define SUB_STATE_COMPACT 2u
 
 static uint8_t dispatch_state = SUB_STATE_IDLE;
-static uint8_t pending_removal = 0;
 
 static inline void subseriber_pool_init(void){
     subscriber_t initial = {
@@ -297,7 +296,6 @@ static inline void subseriber_pool_init(void){
     for(uint8_t i=0;i<MAX_SUBSCRIBERS;i++) subscriber_pool[i]=initial;
     subscriber_pool_idx=0;
     dispatch_state = SUB_STATE_IDLE;
-    pending_removal = 0;
 }
 #endif
 
@@ -340,7 +338,6 @@ static inline void subscriber_drop_pending(void){
     }
     #endif
     subscriber_pool_idx = write;
-    pending_removal = 0;
 }
 
 /* Mark matching slots now, compress once after the current dispatch. */
@@ -358,7 +355,6 @@ static inline uint8_t subscriber_mark(uint8_t id){
         }
     }
     if(marked != 0){
-        pending_removal = 1;
         dispatch_state = SUB_STATE_COMPACT;
     }
     return marked;
@@ -434,11 +430,10 @@ static inline void Subscriber_dispatch_begin(void){
 }
 
 static inline void Subscriber_dispatch_end(void){
-    if(pending_removal != 0){
+    if(dispatch_state == SUB_STATE_COMPACT){
         subscriber_drop_pending();
     }
     dispatch_state = SUB_STATE_IDLE;
-    pending_removal = 0;
 }
 #endif
 
