@@ -50,7 +50,7 @@ Define `MICRO_EVENT_IMPLEMENTATION` in exactly one C file before including the s
 | `MAX_IDLE_EVENTS` | 8 | Persistent idle hook slots |
 
 - **Use a power of two from 1 through 128 for the event queue capacity.** The ring stores only three `uint8_t` fields alongside its event slots (`head`, `tail`, `count`). Removing `size` saves a byte on ATtiny13A. Alignment can absorb the difference on other targets. The subscription and idle tables each support capacities from 1 through 255.
-- **Event ID ranges.** IDs 0 through 8 are framework status and error codes in `core/event.h`, 9–10 are predefined example events (`NORMAL_EVT_0` and `NORMAL_EVT_1`), 11 through 254 are available for user-defined events, and 255 is reserved by convention. `RINGBUF_EMPTY` (5) is the empty-queue marker; publishing it returns `EVENT_ERR`. Keep application types clear of the framework status codes.
+- **Event ID ranges.** IDs 0 through 8 are framework status and error codes in `core/event.h`, 9–10 are predefined example events (`NORMAL_EVT_0` and `NORMAL_EVT_1`), 11 through 254 are available for user-defined events, and 255 is reserved for framework use: the dynamic subscriber table marks pending removal with it, and publishing it returns `EVENT_ERR`. `RINGBUF_EMPTY` (5) is the empty-queue marker; publishing it returns `EVENT_ERR`. Keep application types clear of the framework status codes.
 - **Check the returned object's `event_type`.** Either publish operation returns `EVT_OK` on success or `RINGBUF_FULL` when the queue is full. `RINGBUF_EMPTY` denotes an empty dequeue. Passing it to `Event_publish()` or `Event_pushfront()` returns `EVENT_ERR`. Registration into a full dynamic subscriber or Idle table returns `SUBSCRIBER_POOL_FULL` or `IDLE_QUEUE_FULL`, respectively. Handle failures at the call site.
 
 ### Static subscriber and Idle tables
@@ -81,11 +81,11 @@ hooks, set `MAX_IDLE_EVENTS` to 1 and initialize it with `{NULL}`. A subscriber'
 | API | Behavior |
 | --- | --- |
 | `Subscriber_publish(type, handler, context, id)` | Appends a subscription. The caller chooses the `uint8_t id` group ID. Subscriptions for different events or callbacks can share a group ID. Dispatch matches the event type. |
-| `Subscriber_logout(id)` | Removes every subscription with the group ID and returns the number removed. Returns `0` when no entries match. |
+| `Subscriber_logout(id)` | Removes every subscription with the group ID and returns the number removed. Returns `0` when no entries match. During dispatch the slots are marked and compressed when the dispatcher returns. |
 | `Framework_idle_add(fn)` | Appends an idle hook. Polling runs in registration order. Passing `NULL` returns `NULL_PTR_ERR`. |
 | `Framework_idle_del(fn)` | Removes every idle slot matching the function pointer and returns the number removed as `uint8_t`. Returns `0` when no entries match. |
 
-Both dynamic tables use compact arrays. Registration appends at the end. Removal compacts the table in place in one pass and keeps the remaining entries in registration order. Idle polling resumes with the first remaining hook in the old polling order, starting at the old cursor.
+Both dynamic tables use compact arrays. Registration appends at the end. Removal compacts the table in place in one pass and keeps the remaining entries in registration order. A subscription can also be removed from a callback: the matching slots get event ID 255, the dispatcher skips them and compresses the table once on return, so a callback that has not run yet is not called and its context can be released in the same callback. Idle polling resumes with the first remaining hook in the old polling order, starting at the old cursor.
 
 On successful registration, the returned `priv` points to the assigned slot. Removing a subscription can relocate other entries, so discard any cached slot pointers after calling `Subscriber_logout()`. Keep the application-chosen group ID for later removal.
 

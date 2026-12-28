@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <stddef.h>
 void dispatcher(event_t* evt){
+#ifndef USE_CONST_SUB_POOL
+    Subscriber_dispatch_begin();
+#endif
     uint8_t count = Subscriber_get_count();
     for(uint8_t i=0;i<count ;++i){
         PLATFORM_CONST_SUB subscriber_t *sub = Subscriber_get_from_start(i);
@@ -11,5 +14,8 @@ void dispatcher(event_t* evt){
             }
         }
     }
+#ifndef USE_CONST_SUB_POOL
+    Subscriber_dispatch_end();
+#endif
     return;
 }

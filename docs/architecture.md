@@ -50,7 +50,7 @@ Minimal Event Bus 在裸机 MCU 的主循环中处理异步事件。中断服务
 | `MAX_IDLE_EVENTS` | 8 | 常驻 Idle 回调槽数 |
 
 - **队列容量取 1～128 之间的 2 的幂。** 队列在事件槽之外仅保留 `head`、`tail` 和 `count` 三个 `uint8_t` 字段。去掉 `size` 后，ATtiny13A 的队列节省 1 B，其他平台的实际节省量受对齐影响。订阅表和 Idle 表的容量各取 1～255。
-- **事件编号范围。** 0～8 为框架状态和错误码（见 `core/event.h` 中的 `eventType_t`），9～10 为预定义示例事件（`NORMAL_EVT_0` 和 `NORMAL_EVT_1`），11～254 可供用户自定义事件使用，255 按约定保留。`RINGBUF_EMPTY`（5）是队空标记，发布它会返回 `EVENT_ERR`。业务类型应避开框架状态值。
+- **事件编号范围。** 0～8 为框架状态和错误码（见 `core/event.h` 中的 `eventType_t`），9～10 为预定义示例事件（`NORMAL_EVT_0` 和 `NORMAL_EVT_1`），11～254 可供用户自定义事件使用，255 保留给框架内部：动态订阅表用它标记待删除的槽位，发布或前插这个编号会返回 `EVENT_ERR`。`RINGBUF_EMPTY`（5）是队空标记，发布它会返回 `EVENT_ERR`。业务类型应避开框架状态值。
 - **检查返回对象的 `event_type`。** 两种发布方式入队成功均返回 `EVT_OK`，队满返回 `RINGBUF_FULL`。`RINGBUF_EMPTY` 专供出队表示队空，传给 `Event_publish()` 或 `Event_pushfront()` 会返回 `EVENT_ERR`。动态订阅表或 Idle 表注册满时，分别返回 `SUBSCRIBER_POOL_FULL` 或 `IDLE_QUEUE_FULL`。调用方当场处理失败，队列故障的报告无需再次入队。
 
 ### 静态订阅表与 Idle 表
@@ -77,7 +77,7 @@ Minimal Event Bus 在裸机 MCU 的主循环中处理异步事件。中断服务
 | 接口 | 行为 |
 | --- | --- |
 | `Subscriber_publish(type, handler, context, id)` | 追加一条订阅。调用者指定 `uint8_t id` 作为组 ID。不同事件或回调可以共用同一个组 ID。分发按事件类型匹配。 |
-| `Subscriber_logout(id)` | 删除所有组 ID 匹配的订阅，返回删除数量。没有匹配项时返回 `0`。 |
+| `Subscriber_logout(id)` | 删除所有组 ID 匹配的订阅，返回删除数量。没有匹配项时返回 `0`。分发期间调用时先标记槽位，分发器返回后再压缩。 |
 | `Framework_idle_add(fn)` | 将回调追加到 Idle 表，轮询按注册顺序进行。传入 `NULL` 返回 `NULL_PTR_ERR`。 |
 | `Framework_idle_del(fn)` | 按函数指针删除所有匹配的 Idle 槽，以 `uint8_t` 返回删除数量。没有匹配项时返回 `0`。 |
 
@@ -95,7 +95,7 @@ v0.2.0 移除了 `subscriber_t.last_payload`。此前通过订阅句柄轮询载
 
 ### 并发和低功耗
 
-- 每次启动调用一次 `Framework_init()`。动态订阅与 Idle Hook 的增删由同一个主循环执行，例如在两次 `Framework_Step()` 之间调用。ISR 可以抢占主循环，并通过 `Event_publish()` 或 `Event_pushfront()` 入队。订阅与 Idle 表的增删留在分发之外执行。分发器读取一次槽数，并只用 `i < count` 的索引访问订阅表。STM32F1 保存 `PRIMASK`，AVR 保存 `SREG`。各层临界区退出时恢复本层保存的状态。
+- 每次启动调用一次 `Framework_init()`。动态订阅与 Idle Hook 的增删由同一个主循环执行，例如在两次 `Framework_Step()` 之间调用。ISR 可以抢占主循环，并通过 `Event_publish()` 或 `Event_pushfront()` 入队。在分发之外增删订阅时立即重构订阅表；在分发回调里调用 `Subscriber_logout()` 时，匹配的槽位先用事件编号 255 标记，分发器返回后再压缩一次，因此本轮尚未执行的回调会被跳过，被删订阅的上下文可以在回调里直接释放。`Subscriber_logout()` 在这两种情况下都返回本次新删除或新标记的槽位数。递归分发不在调用约定内。分发器读取一次槽数，并只用 `i < count` 的索引访问订阅表。STM32F1 保存 `PRIMASK`，AVR 保存 `SREG`。各层临界区退出时恢复本层保存的状态。
 - 订阅回调和 Idle Hook 返回后，主循环才能处理下一个事件。耗时工作会延后后续分发，ISR 发布者仍可能继续填充队列。
 - **仅在主循环上下文中且中断已使能时休眠。** 可在 Idle Hook 中或两次 `Framework_Step()` 调用之间调用 `Framework_sleep()`。禁止在 ISR 或临界区内调用。AVR 的 `Port_Sleep()` 会在休眠前显式开启中断，若在外层临界区内调用，会破坏该临界区的保护。
 - **唤醒源。** `Framework_sleep()` 关闭中断后重新检查事件队列。若已有事件入队，函数直接返回，只有队列为空时才调用 `Port_Sleep()`。要避免判空与进入休眠之间丢失唤醒，应用须确保每个预期的唤醒中断源都能在所选休眠模式下唤醒 CPU。
