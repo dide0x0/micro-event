@@ -65,7 +65,7 @@ foreach(host_test IN ITEMS micro_events_test test_static_pool)
         C_EXTENSIONS NO
     )
     if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-        target_compile_options(${host_test} PRIVATE -Wall -Wextra)
+        target_compile_options(${host_test} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
 
